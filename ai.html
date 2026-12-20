@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duży pokój</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js" integrity="sha384-Mx5lkUEQPM1pOJCwFtUICyX45KNojXbkWdYhkKUKsbv391mavbfoAmONbzkgYPzR" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/i18n/langPL.js" integrity="sha384-4PMB4RTYJ1D272RrPN8qtAeYZpzzufVnRo2vv7BahDiNeHK5piMT2APrBtFRG2q3" crossorigin="anonymous"></script>
+<style>
+  :root {
+    --bg: #0e1014;
+    --panel: #151820;
+    --line: #232733;
+    --text: #e8eaf0;
+    --muted: #8a90a2;
+    --temp: #ff8a4c;
+    --hum: #4cc3ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    font-feature-settings: "tnum" 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 28px 32px 8px;
+  }
+  .title { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .updated { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .now { display: flex; gap: 40px; }
+  .metric .label { font-size: 12px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+  .metric .value { font-size: 56px; font-weight: 300; line-height: 1.05; margin-top: 4px; }
+  .metric .value small { font-size: 22px; color: var(--muted); margin-left: 4px; }
+  .metric.temp .value { color: var(--temp); }
+  .metric.hum .value { color: var(--hum); }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 32px 0;
+  }
+  .ranges { display: flex; gap: 6px; flex-wrap: wrap; }
+  .ranges button {
+    background: transparent;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font: inherit;
+    font-size: 13px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .ranges button:hover { color: var(--text); border-color: #3a4052; }
+  .ranges button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .ranges button.active { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .stats { font-size: 13px; color: var(--muted); display: flex; gap: 18px; flex-wrap: wrap; }
+  .stats b { font-weight: 500; }
+  .stats .t b { color: var(--temp); }
+  .stats .h b { color: var(--hum); }
+
+  #chart { flex: 1; min-height: 360px; margin: 8px 16px 16px; }
+  #status {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 14px; pointer-events: none;
+  }
+
+  @media (max-width: 640px) {
+    header { padding: 20px 16px 4px; gap: 16px; }
+    .toolbar { padding: 12px 16px 0; }
+    .now { gap: 28px; }
+    .metric .value { font-size: 40px; }
+    .metric .value small { font-size: 16px; }
+    #chart { margin: 4px 0 8px; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">Duży pokój</div>
+      <div class="updated" id="updated">&nbsp;</div>
+    </div>
+    <div class="now">
+      <div class="metric temp">
+        <div class="label">Temperatura</div>
+        <div class="value" id="nowTemp">–<small>°C</small></div>
+      </div>
+      <div class="metric hum">
+        <div class="label">Wilgotność</div>
+        <div class="value" id="nowHum">–<small>%</small></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="ranges" id="ranges" role="group" aria-label="Zakres wykresu">
+      <button type="button" data-range="1" aria-pressed="false">24 h</button>
+      <button type="button" data-range="7" aria-pressed="false">7 dni</button>
+      <button type="button" data-range="30" aria-pressed="false">30 dni</button>
+      <button type="button" data-range="365" aria-pressed="false">Rok</button>
+      <button type="button" data-range="all" aria-pressed="false">Wszystko</button>
+    </div>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <div id="chart" role="img" aria-label="Wykres temperatury i wilgotności w dużym pokoju"></div>
+  <div id="status" role="status" aria-live="polite">Wczytywanie danych…</div>
+
+<script>
+(() => {
+  // ===== Ustawienia =====
+  const DATA_URL = 'data.txt';          // plik z danymi obok index.html
+  const REFRESH_MS = 10 * 60 * 1000;    // co ile odświeżać dane (0 = wyłączone)
+  const RETRY_MS = 60 * 1000;           // ponowna próba, gdy pierwsze wczytanie się nie uda
+  const DEFAULT_RANGE_DAYS = 7;         // zakres przy pierwszym wczytaniu
+  const GAP_MINUTES = 60;               // przerwa dłuższa niż to = przerwa w linii wykresu
+  // Format wiersza: 28/06 07:50;37.15;46   (DD/MM HH:MM;temperatura;wilgotność, czas lokalny)
+  // Roku w pliku nie ma: ostatni wiersz to bieżący rok (najwyżej 2 dni „w przyszłości”),
+  // a każdy wiersz wyżej dostaje najpóźniejszy rok, w którym nie wypada po wierszu pod nim.
+  // Działa też format ISO: 2026-12-20T11:45:00+01:00;21.37;45
+
+  const $ = id => document.getElementById(id);
+  const setStatus = msg => { const s = $('status'); if (s) s.textContent = msg; };
+
+  if (typeof echarts === 'undefined') {
+    setStatus('Nie udało się wczytać biblioteki wykresu. Odśwież stronę.');
+    return;
+  }
+
+  const css = getComputedStyle(document.documentElement);
+  const C = name => css.getPropertyValue(name).trim();
+  const TEMP = C('--temp'), HUM = C('--hum'), MUTED = C('--muted'), LINE = C('--line');
+  const GRID = { left: 52, right: 52, top: 40, bottom: 72 };
+
+  const chart = echarts.init($('chart'), null, { renderer: 'canvas', locale: 'PL' });
+  let times = [], temps = [], hums = [];
+  let lastText = null;
+  let activeRange = null;
+  let chartBuilt = false;
+
+  // ===== Parsowanie =====
+  const DM_RE = /^(\d{1,2})[\/.\-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+  const ISO_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+  const DIM = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const isLeap = y => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const num = s => parseFloat(s.replace(',', '.'));
+  const HOUR = 3600e3;
+  const TOL = 6 * HOUR;          // tolerancja na drobny bałagan w kolejności wierszy
+
+  function parse(text) {
+    const lines = text.split(/\r?\n/);
+    // tablice równoległe zamiast obiektów na każdy wiersz (mniej pamięci)
+    const D = [], M = [], H = [], MI = [], S = [], ISO = [], T = [], HU = [];
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || line[0] === '#') continue;
+      const p = line.split(';');
+      if (p.length < 3) continue;
+      const temp = num(p[1]);
+      if (!Number.isFinite(temp)) continue;
+      const hum = Math.round(num(p[2]));
+      const ds = p[0].trim();
+      const m = DM_RE.exec(ds);
+      if (m) {
+        const d = +m[1], mo = +m[2], hh = +m[3], mi = +m[4], ss = m[5] ? +m[5] : 0;
+        if (mo < 1 || mo > 12 || d < 1 || d > DIM[mo - 1] || hh > 23 || mi > 59 || ss > 59) continue;
+        D.push(d); M.push(mo); H.push(hh); MI.push(mi); S.push(ss); ISO.push(NaN);
+      } else if (ISO_RE.test(ds)) {
+        const t = Date.parse(ds.replace(' ', 'T'));
+        if (Number.isNaN(t)) continue;
+        D.push(0); M.push(0); H.push(0); MI.push(0); S.push(0); ISO.push(t);
+      } else continue;
+      T.push(temp); HU.push(Number.isFinite(hum) ? hum : null);
+    }
+    const n = T.length;
+    if (!n) return null;
+
+    // Odtwarzanie roku: od dołu pliku w górę.
+    const ts = new Float64Array(n);
+    let ref = Date.now() + 2 * 86400e3, tol = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      if (!Number.isNaN(ISO[i])) { ts[i] = ref = ISO[i]; tol = TOL; continue; }
+      let y = new Date(ref + tol).getFullYear(), t = NaN;
+      for (let k = 0; k < 5; k++, y--) {
+        if (M[i] === 2 && D[i] === 29 && !isLeap(y)) continue;
+        t = new Date(y, M[i] - 1, D[i], H[i], MI[i], S[i]).getTime();
+        if (t <= ref + tol) break;
+      }
+      // jesienna zmiana czasu: powtórzona godzina – drugi przebieg to godzina później
+      const t2 = t + HOUR;
+      if (t2 <= ref && new Date(t2).getHours() === H[i]) t = t2;
+      ts[i] = ref = t; tol = TOL;
+    }
+
+    // sortowanie indeksów po czasie (stabilne)
+    const idx = Array.from({ length: n }, (_, i) => i);
+    let sorted = true;
+    for (let i = 1; i < n; i++) if (ts[i] < ts[i - 1]) { sorted = false; break; }
+    if (!sorted) idx.sort((a, b) => ts[a] - ts[b] || a - b);
+
+    // wynik + puste punkty w dłuższych przerwach, żeby linia się przerwała
+    const gap = GAP_MINUTES * 60000;
+    const outT = [], outTemp = [], outHum = [];
+    let prev = null;
+    for (const i of idx) {
+      const t = ts[i];
+      if (prev !== null && t - prev > gap) {
+        outT.push(prev + 1); outTemp.push([prev + 1, null]); outHum.push([prev + 1, null]);
+      }
+      outT.push(t); outTemp.push([t, T[i]]); outHum.push([t, HU[i]]);
+      prev = t;
+    }
+    return { times: outT, temps: outTemp, hums: outHum };
+  }
+
+  // zwraca true, gdy dane się zmieniły
+  async function load() {
+    const res = await fetch(DATA_URL, { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`Nie udało się pobrać ${DATA_URL} (HTTP ${res.status})`);
+    const text = await res.text();
+    if (text === lastText) return false;
+    const parsed = parse(text);
+    if (!parsed) throw new Error('Brak poprawnych wierszy w pliku z danymi');
+    lastText = text;
+    ({ times, temps, hums } = parsed);
+    return true;
+  }
+
+  // ===== Formatowanie =====
+  const fmtDateTime = new Intl.DateTimeFormat('pl-PL', { dateStyle: 'medium', timeStyle: 'short' });
+  const fmt1 = n => n.toLocaleString('pl-PL', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+  function renderNow() {
+    const last = temps.length - 1;
+    $('nowTemp').innerHTML = `${fmt1(temps[last][1])}<small>°C</small>`;
+    const h = hums[last][1];
+    $('nowHum').innerHTML = `${h == null ? '–' : h}<small>%</small>`;
+    $('updated').textContent = 'Ostatni odczyt: ' + fmtDateTime.format(new Date(times[last]));
+  }
+
+  // ===== Statystyki widocznego zakresu =====
+  function lowerBound(arr, x) {
+    let lo = 0, hi = arr.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+
+  // widoczny zakres z pozycji osi (getOption() kopiuje całe dane, więc go unikamy)
+  function currentWindow() {
+    return [chart.convertFromPixel({ xAxisIndex: 0 }, GRID.left),
+            chart.convertFromPixel({ xAxisIndex: 0 }, chart.getWidth() - GRID.right)];
+  }
+
+  function renderStats() {
+    const [start, end] = currentWindow();
+    const i0 = lowerBound(times, start);
+    const i1 = Math.min(times.length, lowerBound(times, end + 1));
+    let tMin = Infinity, tMax = -Infinity, tSum = 0, n = 0;
+    let hMin = Infinity, hMax = -Infinity, hSum = 0, hN = 0;
+    for (let i = i0; i < i1; i++) {
+      const t = temps[i][1];
+      if (t != null) { if (t < tMin) tMin = t; if (t > tMax) tMax = t; tSum += t; n++; }
+      const h = hums[i][1];
+      if (h != null) { if (h < hMin) hMin = h; if (h > hMax) hMax = h; hSum += h; hN++; }
+    }
+    if (!n) { $('stats').innerHTML = ''; return; }
+    $('stats').innerHTML =
+      `<span class="t">temp. min <b>${fmt1(tMin)}</b> · śr. <b>${fmt1(tSum / n)}</b> · max <b>${fmt1(tMax)}</b> °C</span>` +
+      (hN ? `<span class="h">wilg. <b>${hMin}</b>–<b>${hMax}</b> %, śr. <b>${Math.round(hSum / hN)}</b></span>` : '');
+  }
+
+  // ===== Wykres =====
+  function buildChart() {
+    const area = color => new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      { offset: 0, color: color + '40' },
+      { offset: 1, color: color + '00' }
+    ]);
+
+    chart.setOption({
+      backgroundColor: 'transparent',
+      animation: false,
+      textStyle: { fontFamily: 'Inter, system-ui, sans-serif' },
+      grid: GRID,
+      tooltip: {
+        trigger: 'axis',
+        confine: true,
+        backgroundColor: 'rgba(21,24,32,.95)',
+        borderColor: LINE,
+        textStyle: { color: '#e8eaf0', fontSize: 13 },
+        axisPointer: { type: 'line', lineStyle: { color: '#3a4052' } },
+        formatter: params => {
+          if (!params.length) return '';
+          const d = fmtDateTime.format(new Date(params[0].value[0]));
+          const lines = params.map(p => {
+            const v = p.value[1];
+            if (v == null) return '';
+            const val = p.seriesIndex === 0 ? `${fmt1(v)} °C` : `${Math.round(v)} %`;
+            return `<div style="display:flex;justify-content:space-between;gap:16px">
+                      <span>${p.marker}${p.seriesName}</span><b>${val}</b></div>`;
+          }).join('');
+          return lines ? `<div style="color:${MUTED};margin-bottom:4px">${d}</div>${lines}` : '';
+        }
+      },
+      xAxis: {
+        type: 'time',
+        axisLine: { lineStyle: { color: LINE } },
+        axisLabel: { color: MUTED, hideOverlap: true },
+        splitLine: { show: false }
+      },
+      yAxis: [
+        {
+          type: 'value', scale: true, name: '°C',
+          nameTextStyle: { color: TEMP, align: 'right' },
+          axisLabel: { color: TEMP, formatter: v => fmt1(v) },
+          splitLine: { lineStyle: { color: LINE, type: 'dashed' } }
+        },
+        {
+          type: 'value', scale: true, name: '%',
+          nameTextStyle: { color: HUM, align: 'left' },
+          axisLabel: { color: HUM },
+          splitLine: { show: false }
+        }
+      ],
+      dataZoom: [
+        { type: 'inside', filterMode: 'filter', minValueSpan: 60 * 60 * 1000 },
+        {
+          type: 'slider', filterMode: 'filter', height: 28, bottom: 16,
+          borderColor: LINE, backgroundColor: 'transparent',
+          fillerColor: 'rgba(232,234,240,.06)',
+          dataBackground: { lineStyle: { color: '#3a4052' }, areaStyle: { color: '#1c2029' } },
+          selectedDataBackground: { lineStyle: { color: TEMP }, areaStyle: { color: TEMP + '22' } },
+          handleStyle: { color: '#e8eaf0', borderColor: '#e8eaf0' },
+          moveHandleStyle: { color: '#3a4052' },
+          textStyle: { color: MUTED },
+          labelFormatter: v => new Date(v).toLocaleDateString('pl-PL')
+        }
+      ],
+      series: [
+        {
+          name: 'Temperatura', type: 'line', yAxisIndex: 0, data: temps,
+          sampling: 'lttb', showSymbol: false, smooth: false,
+          lineStyle: { color: TEMP, width: 1.6 }, itemStyle: { color: TEMP },
+          areaStyle: { color: area(TEMP) }
+        },
+        {
+          name: 'Wilgotność', type: 'line', yAxisIndex: 1, data: hums,
+          sampling: 'lttb', showSymbol: false, smooth: false, connectNulls: false,
+          lineStyle: { color: HUM, width: 1.2, opacity: .85 }, itemStyle: { color: HUM }
+        }
+      ]
+    });
+    chartBuilt = true;
+  }
+
+  // ===== Przyciski zakresu =====
+  function markActive(days) {
+    activeRange = days;
+    document.querySelectorAll('#ranges button').forEach(b => {
+      const on = b.dataset.range === String(days);
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on);
+    });
+  }
+
+  function setRange(days) {
+    const end = times[times.length - 1];
+    const start = days === 'all' ? times[0] : Math.max(times[0], end - days * 86400000);
+    chart.dispatchAction({ type: 'dataZoom', startValue: start, endValue: end });
+    markActive(days);
+  }
+
+  $('ranges').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || !chartBuilt) return;
+    const r = b.dataset.range;
+    setRange(r === 'all' ? 'all' : Number(r));
+  });
+
+  let statsTimer;
+  chart.on('datazoom', e => {
+    // przyciski wysyłają startValue; suwak, kółko i gesty wysyłają procenty
+    const p = e.batch ? e.batch[0] : e;
+    if (p.startValue == null) markActive(null);
+    clearTimeout(statsTimer);
+    statsTimer = setTimeout(renderStats, 80);
+  });
+
+  new ResizeObserver(() => chart.resize()).observe($('chart'));
+
+  // ===== Odświeżanie =====
+  async function refresh() {
+    try {
+      const [start, end] = currentWindow();
+      const wasAtEnd = end >= times[times.length - 1] - 60000;
+      const span = end - start;
+      if (!(await load())) return;          // plik się nie zmienił
+      chart.setOption({ series: [{ data: temps }, { data: hums }] });
+      if (activeRange != null) setRange(activeRange);
+      else if (wasAtEnd) {
+        const newEnd = times[times.length - 1];
+        chart.dispatchAction({ type: 'dataZoom', startValue: newEnd - span, endValue: newEnd });
+      }
+      renderNow();
+      renderStats();
+    } catch (err) {
+      console.warn('Odświeżanie nie powiodło się:', err);
+    }
+  }
+
+  // ===== Start =====
+  async function start() {
+    try {
+      await load();
+      $('status')?.remove();
+      buildChart();
+      renderNow();
+      setRange(DEFAULT_RANGE_DAYS);
+      renderStats();
+      if (REFRESH_MS > 0) {
+        let lastTry = Date.now();
+        const tick = force => {
+          if (document.hidden || (!force && Date.now() - lastTry < 60000)) return;
+          lastTry = Date.now();
+          refresh();
+        };
+        setInterval(() => tick(true), REFRESH_MS);
+        // po powrocie do karty: odśwież, ale nie częściej niż raz na minutę
+        document.addEventListener('visibilitychange', () => tick(false));
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus(`${err.message} – ponowię za minutę`);
+      setTimeout(start, RETRY_MS);
+    }
+  }
+  start();
+})();
+</script>
+</body>
+</html>
