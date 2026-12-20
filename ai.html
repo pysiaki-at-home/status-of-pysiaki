@@ -7,13 +7,14 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js" integrity="sha384-Mx5lkUEQPM1pOJCwFtUICyX45KNojXbkWdYhkKUKsbv391mavbfoAmONbzkgYPzR" crossorigin="anonymous"></script>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/i18n/langPL.js" integrity="sha384-4PMB4RTYJ1D272RrPN8qtAeYZpzzufVnRo2vv7BahDiNeHK5piMT2APrBtFRG2q3" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css" integrity="sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE" crossorigin="anonymous">
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js" integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c" crossorigin="anonymous"></script>
 <style>
   :root {
     --bg: #0e1014;
     --panel: #151820;
     --line: #232733;
+    --line2: #3a4052;
     --text: #e8eaf0;
     --muted: #8a90a2;
     --temp: #ff8a4c;
@@ -68,7 +69,7 @@
     cursor: pointer;
     transition: all .15s;
   }
-  .ranges button:hover { color: var(--text); border-color: #3a4052; }
+  .ranges button:hover { color: var(--text); border-color: var(--line2); }
   .ranges button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   .ranges button.active { background: var(--text); color: var(--bg); border-color: var(--text); }
   .stats { font-size: 13px; color: var(--muted); display: flex; gap: 18px; flex-wrap: wrap; }
@@ -76,7 +77,30 @@
   .stats .t b { color: var(--temp); }
   .stats .h b { color: var(--hum); }
 
-  #chart { flex: 1; min-height: 360px; margin: 8px 16px 16px; }
+  /* kontenery wykresów: rozmiar wyznacza CSS, uPlot dopasowuje się do nich */
+  #chart { flex: 1; min-height: 300px; position: relative; overflow: hidden; margin: 12px 16px 0; }
+  #overview { height: 52px; position: relative; overflow: hidden; margin: 6px 16px 4px; }
+  #chart .uplot, #overview .uplot { position: absolute; inset: 0; }
+  .hint { font-size: 11px; color: var(--muted); opacity: .7; padding: 0 32px 14px; }
+  .hint .touch { display: none; }
+  @media (hover: none) { .hint .mouse { display: none; } .hint .touch { display: inline; } #overview { touch-action: none; } }
+
+  /* wygląd elementów uPlot */
+  .uplot { font-family: inherit; }
+  #chart .u-select { background: rgba(232,234,240,.08); }
+  #overview .u-select { background: rgba(232,234,240,.08); border-left: 1px solid var(--text); border-right: 1px solid var(--text); }
+  #overview .u-over { cursor: crosshair; }
+  #overview .u-wrap { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+
+  .tooltip {
+    position: absolute; z-index: 10; pointer-events: none; display: none;
+    background: rgba(21,24,32,.95); border: 1px solid var(--line); border-radius: 6px;
+    padding: 8px 10px; font-size: 13px; white-space: nowrap; min-width: 150px;
+  }
+  .tooltip .d { color: var(--muted); margin-bottom: 4px; }
+  .tooltip .r { display: flex; justify-content: space-between; gap: 16px; }
+  .tooltip .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+
   #status {
     position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--muted); font-size: 14px; pointer-events: none;
@@ -88,7 +112,9 @@
     .now { gap: 28px; }
     .metric .value { font-size: 40px; }
     .metric .value small { font-size: 16px; }
-    #chart { margin: 4px 0 8px; }
+    #chart { margin: 8px 0 0; }
+    #overview { margin: 6px 8px 4px; }
+    .hint { padding: 0 16px 10px; }
   }
 </style>
 </head>
@@ -122,6 +148,8 @@
   </div>
 
   <div id="chart" role="img" aria-label="Wykres temperatury i wilgotności w dużym pokoju"></div>
+  <div id="overview" role="img" aria-label="Podgląd całej historii z zaznaczonym widocznym zakresem"></div>
+  <div class="hint"><span class="mouse">Zaznacz fragment wykresu lub paska pod nim, aby przybliżyć · kółko myszy: zoom · dwuklik: cała historia</span><span class="touch">Przeciągnij palcem po pasku pod wykresem, aby wybrać zakres</span></div>
   <div id="status" role="status" aria-live="polite">Wczytywanie danych…</div>
 
 <script>
@@ -132,98 +160,34 @@
   const RETRY_MS = 60 * 1000;           // ponowna próba, gdy pierwsze wczytanie się nie uda
   const DEFAULT_RANGE_DAYS = 7;         // zakres przy pierwszym wczytaniu
   const GAP_MINUTES = 60;               // przerwa dłuższa niż to = przerwa w linii wykresu
+  const MIN_SPAN_S = 3600;              // najmniejszy zakres przybliżenia (1 h)
   // Format wiersza: 28/06 07:50;37.15;46   (DD/MM HH:MM;temperatura;wilgotność, czas lokalny)
   // Roku w pliku nie ma: ostatni wiersz to bieżący rok (najwyżej 2 dni „w przyszłości”),
   // a każdy wiersz wyżej dostaje najpóźniejszy rok, w którym nie wypada po wierszu pod nim.
   // Działa też format ISO: 2026-12-20T11:45:00+01:00;21.37;45
+  //
+  // Wykres: uPlot. Przy dużej liczbie punktów sam sprowadza linię do min/max na piksel,
+  // więc rysuje setki tysięcy odczytów bez gubienia szczytów i bez sztucznych linii.
 
   const $ = id => document.getElementById(id);
   const setStatus = msg => { const s = $('status'); if (s) s.textContent = msg; };
 
-  if (typeof echarts === 'undefined') {
+  if (typeof uPlot === 'undefined') {
     setStatus('Nie udało się wczytać biblioteki wykresu. Odśwież stronę.');
     return;
   }
 
-  // ===== Poprawka błędu ECharts 5.5.1 w próbkowaniu LTTB =====
-  // Przy przybliżonym wykresie (dataZoom filterMode:'filter') i przerwach w danych (null)
-  // oryginał potrafi wybrać punkt z zupełnie innego miejsca serii, co rysuje długie
-  // poziome kreski przez cały wykres. Dwie zmiany względem oryginału oznaczone [FIX].
-  (function patchLttb() {
-    let proto;
-    try {
-      const probe = new echarts.List(['x', 'y']);
-      probe.initData([[0, 0], [1, 1]]);
-      proto = Object.getPrototypeOf(probe._store);
-    } catch (e) { console.warn('Nie udało się załatać LTTB:', e); return; }
-    if (!proto || typeof proto.lttbDownSample !== 'function') return;
-    proto.lttbDownSample = function (valueDimension, rate) {
-      const target = this.clone([valueDimension], true);
-      const dimStore = target._chunks[valueDimension];
-      const len = this.count();
-      const frameSize = Math.floor(1 / rate);
-      const Ctor = this._rawCount > 65535 ? Uint32Array : Uint16Array;
-      const newIndices = new Ctor(Math.min((Math.ceil(len / frameSize) + 2) * 2, len));
-      let sampledIndex = 0;
-      let currentRawIndex = this.getRawIndex(0);
-      let pointAY = dimStore[currentRawIndex];
-      newIndices[sampledIndex++] = currentRawIndex;
-      for (let i = 1; i < len - 1; i += frameSize) {
-        const nextFrameStart = Math.min(i + frameSize, len - 1);
-        const nextFrameEnd = Math.min(i + frameSize * 2, len);
-        const avgX = (nextFrameEnd + nextFrameStart) / 2;
-        let avgY = 0, avgN = 0;
-        for (let idx = nextFrameStart; idx < nextFrameEnd; idx++) {
-          const y = dimStore[this.getRawIndex(idx)];
-          if (!isNaN(y)) { avgY += y; avgN++; }
-        }
-        avgY = avgN ? avgY / avgN : pointAY;
-        const frameStart = i;
-        const frameEnd = Math.min(i + frameSize, len);
-        const pointAX = i - 1;
-        let maxArea = -1;
-        let nextRawIndex = this.getRawIndex(frameStart);   // [FIX] indeks surowy, nie przefiltrowany
-        let firstNaNIndex = -1, countNaN = 0;
-        for (let idx = frameStart; idx < frameEnd; idx++) {
-          const rawIndex = this.getRawIndex(idx);
-          const y = dimStore[rawIndex];
-          if (isNaN(y)) {
-            countNaN++;
-            if (firstNaNIndex < 0) firstNaNIndex = rawIndex;
-            continue;
-          }
-          // [FIX] gdy poprzedni wybrany punkt był pusty, liczymy od ostatniej znanej wartości
-          const ay = isNaN(pointAY) ? y : pointAY;
-          const area = Math.abs((pointAX - avgX) * (y - ay) - (pointAX - idx) * (avgY - ay));
-          if (area > maxArea) { maxArea = area; nextRawIndex = rawIndex; }
-        }
-        if (countNaN > 0 && countNaN < frameEnd - frameStart) {
-          newIndices[sampledIndex++] = Math.min(firstNaNIndex, nextRawIndex);
-          nextRawIndex = Math.max(firstNaNIndex, nextRawIndex);
-        }
-        newIndices[sampledIndex++] = nextRawIndex;
-        currentRawIndex = nextRawIndex;
-        const cy = dimStore[currentRawIndex];
-        if (!isNaN(cy)) pointAY = cy;
-      }
-      newIndices[sampledIndex++] = this.getRawIndex(len - 1);
-      target._count = sampledIndex;
-      target._indices = newIndices;
-      target.getRawIndex = this._getRawIdx;
-      return target;
-    };
-  })();
-
   const css = getComputedStyle(document.documentElement);
   const C = name => css.getPropertyValue(name).trim();
-  const TEMP = C('--temp'), HUM = C('--hum'), MUTED = C('--muted'), LINE = C('--line');
-  const GRID = { left: 52, right: 52, top: 40, bottom: 72 };
+  const TEMP = C('--temp'), HUM = C('--hum'), MUTED = C('--muted'), LINE = C('--line'), LINE2 = C('--line2'), TEXT = C('--text');
+  const FONT = '12px Inter, system-ui, sans-serif';
 
-  const chart = echarts.init($('chart'), null, { renderer: 'canvas', locale: 'PL' });
-  let times = [], temps = [], hums = [];
+  // dane w układzie kolumnowym (czas w sekundach, jak lubi uPlot)
+  let xs = [], temps = [], hums = [];
   let lastText = null;
   let activeRange = null;
-  let chartBuilt = false;
+  let chart = null, overview = null;
+  let expected = null;      // zakres ustawiony przez kod (przyciski, odświeżanie)
 
   // ===== Parsowanie =====
   const DM_RE = /^(\d{1,2})[\/.\-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
@@ -239,13 +203,14 @@
     // tablice równoległe zamiast obiektów na każdy wiersz (mniej pamięci)
     const D = [], M = [], H = [], MI = [], S = [], ISO = [], T = [], HU = [];
     for (const raw of lines) {
-      const line = raw.replace(/\0/g, '').trim();   // zdarzają się wiersze z bajtami NUL na początku
+      const line = raw.replace(/\0/g, '').trim();   // zdarzają się wiersze z bajtami NUL
       if (!line || line[0] === '#') continue;
       const p = line.split(';');
       if (p.length < 3) continue;
       const temp = num(p[1]);
-      if (!Number.isFinite(temp)) continue;
-      const hum = Math.round(num(p[2]));
+      if (!Number.isFinite(temp) || temp < -40 || temp > 70) continue;   // kody błędów czujnika (np. -127, 85)
+      let hum = Math.round(num(p[2]));
+      if (hum < 0 || hum > 100) hum = NaN;
       const ds = p[0].trim();
       const m = DM_RE.exec(ds);
       if (m) {
@@ -262,10 +227,25 @@
     const n = T.length;
     if (!n) return null;
 
+    // Pojedyncze wiersze z „dziką” datą (np. reset zegara, uszkodzony zapis) odrzucamy,
+    // bo wzięte za przełom roku przesunęłyby całą starszą historię o rok.
+    const CUM = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335];
+    const YM = 366 * 1440;
+    const ym = i => ((CUM[M[i] - 1] + D[i] - 1) * 24 + H[i]) * 60 + MI[i];   // minuta w roku
+    const cd = (a, b) => { const d = Math.abs(a - b) % YM; return Math.min(d, YM - d); };
+    const OUT = TOL / 60000;
+    const bad = new Uint8Array(n);
+    for (let i = 1; i < n - 1; i++) {
+      if (!Number.isNaN(ISO[i - 1]) || !Number.isNaN(ISO[i]) || !Number.isNaN(ISO[i + 1])) continue;
+      const a = ym(i - 1), b = ym(i), c = ym(i + 1);
+      if (cd(a, c) <= OUT && cd(a, b) > OUT && cd(b, c) > OUT) bad[i] = 1;
+    }
+
     // Odtwarzanie roku: od dołu pliku w górę.
     const ts = new Float64Array(n);
     let ref = Date.now() + 2 * 86400e3, tol = 0;
     for (let i = n - 1; i >= 0; i--) {
+      if (bad[i]) { ts[i] = NaN; continue; }
       if (!Number.isNaN(ISO[i])) { ts[i] = ref = ISO[i]; tol = TOL; continue; }
       let y = new Date(ref + tol).getFullYear(), t = NaN;
       for (let k = 0; k < 5; k++, y--) {
@@ -275,29 +255,29 @@
       }
       // jesienna zmiana czasu: powtórzona godzina – drugi przebieg to godzina później
       const t2 = t + HOUR;
-      if (t2 <= ref && new Date(t2).getHours() === H[i]) t = t2;
+      // (z małą tolerancją na wiersz nie po kolei wewnątrz powtórzonej godziny)
+      if (t2 <= ref + 10 * 60000 && new Date(t2).getHours() === H[i] && Math.abs(ref - t2) < Math.abs(ref - t)) t = t2;
       ts[i] = ref = t; tol = TOL;
     }
 
     // sortowanie indeksów po czasie (stabilne)
-    const idx = Array.from({ length: n }, (_, i) => i);
+    const idx = [];
+    for (let i = 0; i < n; i++) if (!Number.isNaN(ts[i])) idx.push(i);   // bez odrzuconych wierszy
     let sorted = true;
-    for (let i = 1; i < n; i++) if (ts[i] < ts[i - 1]) { sorted = false; break; }
-    if (!sorted) idx.sort((a, b) => ts[a] - ts[b] || a - b);
+    for (let k = 1; k < idx.length; k++) if (ts[idx[k]] < ts[idx[k - 1]]) { sorted = false; break; }
+    if (!sorted) idx.sort((a, b) => (ts[a] - ts[b]) || (a - b));
 
-    // wynik + puste punkty w dłuższych przerwach, żeby linia się przerwała
-    const gap = GAP_MINUTES * 60000;
-    const outT = [], outTemp = [], outHum = [];
+    // wynik (sekundy) + puste punkty w dłuższych przerwach, żeby linia się przerwała
+    const gap = GAP_MINUTES * 60;
+    const ox = [], ot = [], oh = [];
     let prev = null;
     for (const i of idx) {
-      const t = ts[i];
-      if (prev !== null && t - prev > gap) {
-        outT.push(prev + 1); outTemp.push([prev + 1, null]); outHum.push([prev + 1, null]);
-      }
-      outT.push(t); outTemp.push([t, T[i]]); outHum.push([t, HU[i]]);
+      const t = ts[i] / 1000;
+      if (prev !== null && t - prev > gap) { ox.push(prev + 1); ot.push(null); oh.push(null); }
+      ox.push(t); ot.push(T[i]); oh.push(HU[i]);
       prev = t;
     }
-    return { times: outT, temps: outTemp, hums: outHum };
+    return { xs: ox, temps: ot, hums: oh };
   }
 
   // zwraca true, gdy dane się zmieniły
@@ -309,20 +289,42 @@
     const parsed = parse(text);
     if (!parsed) throw new Error('Brak poprawnych wierszy w pliku z danymi');
     lastText = text;
-    ({ times, temps, hums } = parsed);
+    ({ xs, temps, hums } = parsed);
     return true;
   }
 
   // ===== Formatowanie =====
   const fmtDateTime = new Intl.DateTimeFormat('pl-PL', { dateStyle: 'medium', timeStyle: 'short' });
+  const fmtDay = new Intl.DateTimeFormat('pl-PL', { day: 'numeric', month: 'short' });
+  const fmtMonth = new Intl.DateTimeFormat('pl-PL', { month: 'short' });
+  const fmtTime = new Intl.DateTimeFormat('pl-PL', { hour: '2-digit', minute: '2-digit' });
   const fmt1 = n => n.toLocaleString('pl-PL', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
+  // etykiety osi czasu po polsku, zależnie od odstępu między nimi
+  function timeLabels(u, splits, axisIdx, space, incr) {
+    let prevY = null, prevD = null;
+    return splits.map(s => {
+      const d = new Date(s * 1000);
+      const y = d.getFullYear(), day = d.toDateString();
+      let label;
+      if (incr >= 365 * 86400) label = String(y);
+      else if (incr >= 28 * 86400) label = (prevY !== null && y !== prevY) || d.getMonth() === 0 ? String(y) : fmtMonth.format(d);
+      else if (incr >= 86400) label = d.getDate() === 1 ? fmtMonth.format(d) : fmtDay.format(d);
+      else if (d.getHours() === 0 && d.getMinutes() === 0) label = fmtDay.format(d);        // północ: sama data
+      else if (prevD !== null && day !== prevD) label = fmtDay.format(d) + ' ' + fmtTime.format(d);
+      else label = fmtTime.format(d);
+      prevY = y; prevD = day;
+      return label;
+    });
+  }
+
   function renderNow() {
-    const last = temps.length - 1;
-    $('nowTemp').innerHTML = `${fmt1(temps[last][1])}<small>°C</small>`;
-    const h = hums[last][1];
+    let last = xs.length - 1;
+    while (last > 0 && temps[last] == null) last--;
+    $('nowTemp').innerHTML = `${fmt1(temps[last])}<small>°C</small>`;
+    const h = hums[last];
     $('nowHum').innerHTML = `${h == null ? '–' : h}<small>%</small>`;
-    $('updated').textContent = 'Ostatni odczyt: ' + fmtDateTime.format(new Date(times[last]));
+    $('updated').textContent = 'Ostatni odczyt: ' + fmtDateTime.format(new Date(xs[last] * 1000));
   }
 
   // ===== Statystyki widocznego zakresu =====
@@ -332,22 +334,17 @@
     return lo;
   }
 
-  // widoczny zakres z pozycji osi (getOption() kopiuje całe dane, więc go unikamy)
-  function currentWindow() {
-    return [chart.convertFromPixel({ xAxisIndex: 0 }, GRID.left),
-            chart.convertFromPixel({ xAxisIndex: 0 }, chart.getWidth() - GRID.right)];
-  }
-
   function renderStats() {
-    const [start, end] = currentWindow();
-    const i0 = lowerBound(times, start);
-    const i1 = Math.min(times.length, lowerBound(times, end + 1));
+    if (!chart) return;
+    const { min, max } = chart.scales.x;
+    const i0 = lowerBound(xs, min);
+    const i1 = Math.min(xs.length, lowerBound(xs, max + 1e-6) + 0);
     let tMin = Infinity, tMax = -Infinity, tSum = 0, n = 0;
     let hMin = Infinity, hMax = -Infinity, hSum = 0, hN = 0;
     for (let i = i0; i < i1; i++) {
-      const t = temps[i][1];
+      const t = temps[i];
       if (t != null) { if (t < tMin) tMin = t; if (t > tMax) tMax = t; tSum += t; n++; }
-      const h = hums[i][1];
+      const h = hums[i];
       if (h != null) { if (h < hMin) hMin = h; if (h > hMax) hMax = h; hSum += h; hN++; }
     }
     if (!n) { $('stats').innerHTML = ''; return; }
@@ -356,90 +353,37 @@
       (hN ? `<span class="h">wilg. <b>${hMin}</b>–<b>${hMax}</b> %, śr. <b>${Math.round(hSum / hN)}</b></span>` : '');
   }
 
-  // ===== Wykres =====
-  function buildChart() {
-    const area = color => new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-      { offset: 0, color: color + '40' },
-      { offset: 1, color: color + '00' }
-    ]);
+  // ===== Zakresy =====
+  const dataMin = () => xs[0];
+  const dataMax = () => xs[xs.length - 1];
 
-    chart.setOption({
-      backgroundColor: 'transparent',
-      animation: false,
-      textStyle: { fontFamily: 'Inter, system-ui, sans-serif' },
-      grid: GRID,
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: 'rgba(21,24,32,.95)',
-        borderColor: LINE,
-        textStyle: { color: '#e8eaf0', fontSize: 13 },
-        axisPointer: { type: 'line', lineStyle: { color: '#3a4052' } },
-        formatter: params => {
-          if (!params.length) return '';
-          const d = fmtDateTime.format(new Date(params[0].value[0]));
-          const lines = params.map(p => {
-            const v = p.value[1];
-            if (v == null) return '';
-            const val = p.seriesIndex === 0 ? `${fmt1(v)} °C` : `${Math.round(v)} %`;
-            return `<div style="display:flex;justify-content:space-between;gap:16px">
-                      <span>${p.marker}${p.seriesName}</span><b>${val}</b></div>`;
-          }).join('');
-          return lines ? `<div style="color:${MUTED};margin-bottom:4px">${d}</div>${lines}` : '';
-        }
-      },
-      xAxis: {
-        type: 'time',
-        axisLine: { lineStyle: { color: LINE } },
-        axisLabel: { color: MUTED, hideOverlap: true },
-        splitLine: { show: false }
-      },
-      yAxis: [
-        {
-          type: 'value', scale: true, name: '°C',
-          nameTextStyle: { color: TEMP, align: 'right' },
-          axisLabel: { color: TEMP, formatter: v => fmt1(v) },
-          splitLine: { lineStyle: { color: LINE, type: 'dashed' } }
-        },
-        {
-          type: 'value', scale: true, name: '%',
-          nameTextStyle: { color: HUM, align: 'left' },
-          axisLabel: { color: HUM },
-          splitLine: { show: false }
-        }
-      ],
-      dataZoom: [
-        { type: 'inside', filterMode: 'filter', minValueSpan: 60 * 60 * 1000 },
-        {
-          type: 'slider', filterMode: 'filter', height: 28, bottom: 16,
-          borderColor: LINE, backgroundColor: 'transparent',
-          fillerColor: 'rgba(232,234,240,.06)',
-          dataBackground: { lineStyle: { color: '#3a4052' }, areaStyle: { color: '#1c2029' } },
-          selectedDataBackground: { lineStyle: { color: TEMP }, areaStyle: { color: TEMP + '22' } },
-          handleStyle: { color: '#e8eaf0', borderColor: '#e8eaf0' },
-          moveHandleStyle: { color: '#3a4052' },
-          textStyle: { color: MUTED },
-          labelFormatter: v => new Date(v).toLocaleDateString('pl-PL')
-        }
-      ],
-      series: [
-        {
-          name: 'Temperatura', type: 'line', yAxisIndex: 0, data: temps,
-          sampling: 'lttb', showSymbol: false, smooth: false,
-          lineStyle: { color: TEMP, width: 1.6 }, itemStyle: { color: TEMP },
-          areaStyle: { color: area(TEMP) }
-        },
-        {
-          name: 'Wilgotność', type: 'line', yAxisIndex: 1, data: hums,
-          sampling: 'lttb', showSymbol: false, smooth: false, connectNulls: false,
-          lineStyle: { color: HUM, width: 1.2, opacity: .85 }, itemStyle: { color: HUM }
-        }
-      ]
-    });
-    chartBuilt = true;
+  function clampRange(min, max) {
+    const lo = dataMin(), hi = dataMax();
+    if (hi - lo < MIN_SPAN_S) {                     // bardzo mało danych: pokaż przynajmniej godzinę
+      const c = (lo + hi) / 2;
+      return [c - MIN_SPAN_S / 2, c + MIN_SPAN_S / 2];
+    }
+    let span = Math.max(max - min, MIN_SPAN_S);
+    span = Math.min(span, hi - lo);
+    if (min < lo) min = lo;
+    if (min + span > hi) min = hi - span;
+    return [min, min + span];
   }
 
-  // ===== Przyciski zakresu =====
+  function setX(min, max) {
+    [min, max] = clampRange(min, max);
+    expected = [min, max];
+    chart.setScale('x', { min, max });
+    syncOverview();
+  }
+
+  // czy bieżący zakres to ten ustawiony przez kod? (hooki uPlot mogą przyjść asynchronicznie)
+  function isExpected(u) {
+    if (!expected) return false;
+    const { min, max } = u.scales.x;
+    return Math.abs(min - expected[0]) < 1 && Math.abs(max - expected[1]) < 1;
+  }
+
   function markActive(days) {
     activeRange = days;
     document.querySelectorAll('#ranges button').forEach(b => {
@@ -450,47 +394,250 @@
   }
 
   function setRange(days) {
-    const end = times[times.length - 1];
-    const start = days === 'all' ? times[0] : Math.max(times[0], end - days * 86400000);
-    chart.dispatchAction({ type: 'dataZoom', startValue: start, endValue: end });
+    const end = dataMax();
+    const start = days === 'all' ? dataMin() : Math.max(dataMin(), end - days * 86400);
+    setX(start, end);
     markActive(days);
   }
 
+  // ===== Wykresy =====
+  const chartEl = $('chart'), ovEl = $('overview');
+  const size = el => ({ width: Math.max(100, el.clientWidth), height: Math.max(40, el.clientHeight) });
+
+  function tempGradient(u) {
+    const { top, height } = u.bbox;
+    const g = u.ctx.createLinearGradient(0, top, 0, top + height);
+    g.addColorStop(0, TEMP + '40');
+    g.addColorStop(1, TEMP + '00');
+    return g;
+  }
+
+  // zakres osi Y z odrobiną zapasu
+  const padRange = (u, min, max) => {
+    if (min == null || max == null) return [0, 1];
+    const pad = Math.max((max - min) * 0.08, 0.5);
+    return [min - pad, max + pad];
+  };
+
+  // tooltip
+  const tip = document.createElement('div');
+  tip.className = 'tooltip';
+  chartEl.appendChild(tip);
+
+  function tooltipPlugin() {
+    return {
+      hooks: {
+        setCursor: u => {
+          const { left, top, idx } = u.cursor;
+          if (idx == null || left < 0 || temps[idx] == null) { tip.style.display = 'none'; return; }
+          const h = hums[idx];
+          tip.innerHTML =
+            `<div class="d">${fmtDateTime.format(new Date(xs[idx] * 1000))}</div>` +
+            `<div class="r"><span><span class="dot" style="background:${TEMP}"></span>Temperatura</span><b>${fmt1(temps[idx])} °C</b></div>` +
+            (h == null ? '' : `<div class="r"><span><span class="dot" style="background:${HUM}"></span>Wilgotność</span><b>${h} %</b></div>`);
+          tip.style.display = 'block';
+          const ox = u.over.offsetLeft, oy = u.over.offsetTop;
+          const tw = tip.offsetWidth, th = tip.offsetHeight;
+          let x = ox + left + 14;
+          if (x + tw > chartEl.clientWidth) x = ox + left - tw - 14;
+          let y = oy + top - th / 2;
+          y = Math.max(0, Math.min(y, chartEl.clientHeight - th));
+          tip.style.left = Math.max(0, x) + 'px';
+          tip.style.top = y + 'px';
+        }
+      }
+    };
+  }
+
+  // zoom kółkiem myszy wokół kursora
+  function wheelZoomPlugin() {
+    return {
+      hooks: {
+        ready: u => {
+          u.over.addEventListener('wheel', e => {
+            if (Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;   // przewijanie w bok to nie zoom
+            e.preventDefault();
+            const { min, max } = u.scales.x;
+            const rect = u.over.getBoundingClientRect();
+            const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+            // proporcjonalnie do siły przewinięcia (gładzik wysyła wiele drobnych zdarzeń)
+            const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+            const factor = Math.pow(1.25, Math.max(-3, Math.min(3, dy / 100)));
+            const span = (max - min) * factor;
+            const center = min + (max - min) * frac;
+            const [nMin, nMax] = clampRange(center - span * frac, center + span * (1 - frac));
+            u.setScale('x', { min: nMin, max: nMax });
+          }, { passive: false });
+        }
+      }
+    };
+  }
+
+  function axisStyle(extra) {
+    return Object.assign({
+      stroke: MUTED,
+      font: FONT,
+      grid: { stroke: LINE, width: 1, dash: [4, 4] },
+      ticks: { show: false },
+      border: { show: false },
+    }, extra);
+  }
+
+  let statsTimer;
+  function onXChange(u) {
+    if (!isExpected(u)) { expected = null; markActive(null); }
+    syncOverview();
+    clearTimeout(statsTimer);
+    statsTimer = setTimeout(renderStats, 60);
+  }
+
+  function buildChart() {
+    const opts = Object.assign(size(chartEl), {
+      pxAlign: true,
+      legend: { show: false },
+      cursor: {
+        drag: { x: true, y: false, setScale: true, dist: 8 },
+        points: { size: 7, width: 2, fill: (u, i) => u.series[i].stroke() },
+        y: false,
+        bind: { dblclick: () => null },   // własna obsługa dwukliku (cała historia)
+      },
+      select: { show: true },
+      scales: {
+        // pilnuje granic danych i minimalnego zakresu także przy zaznaczaniu myszą
+        x: { time: true, range: (u, min, max) => (min == null || !xs.length) ? [min, max] : clampRange(min, max) },
+        temp: { range: padRange },
+        hum: { range: padRange },
+      },
+      axes: [
+        axisStyle({ values: timeLabels, space: 70, grid: { show: false } }),
+        axisStyle({ scale: 'temp', stroke: TEMP, size: 52, incrs: [0.1, 0.2, 0.5, 1, 2, 5, 10], values: (u, s) => s.map(v => fmt1(v)), label: '°C', labelSize: 18, labelFont: FONT }),
+        axisStyle({ scale: 'hum', side: 1, stroke: HUM, size: 44, grid: { show: false }, label: '%', labelSize: 18, labelFont: FONT,
+                   incrs: [1, 2, 5, 10, 20, 25, 50], values: (u, s) => s.map(String) }),
+      ],
+      series: [
+        {},
+        { label: 'Temperatura', scale: 'temp', stroke: TEMP, width: 1.6, fill: tempGradient, points: { show: false }, spanGaps: false },
+        { label: 'Wilgotność', scale: 'hum', stroke: HUM, width: 1.2, alpha: .85, points: { show: false }, spanGaps: false },
+      ],
+      hooks: {
+        setScale: [(u, key) => { if (key === 'x') onXChange(u); }],
+      },
+      plugins: [tooltipPlugin(), wheelZoomPlugin()],
+    });
+    chart = new uPlot(opts, [xs, temps, hums], chartEl);
+    const hideTip = () => { tip.style.display = 'none'; };
+    chart.over.addEventListener('mouseleave', hideTip);
+    document.addEventListener('touchstart', e => { if (!chart.over.contains(e.target)) hideTip(); }, { passive: true });
+    window.addEventListener('scroll', hideTip, { passive: true });
+    // dwuklik: cała historia
+    chart.over.addEventListener('dblclick', () => setRange('all'));
+  }
+
+  // pasek z całą historią; zaznaczenie na nim przybliża główny wykres
+  function buildOverview() {
+    const opts = Object.assign(size(ovEl), {
+      legend: { show: false },
+      cursor: { drag: { x: true, y: false, setScale: false }, points: { show: false }, y: false, x: false, bind: { dblclick: () => null } },
+      select: { show: true },
+      scales: { x: { time: true }, temp: { range: padRange } },
+      axes: [{ show: false }, { scale: 'temp', show: false }],
+      series: [
+        {},
+        { scale: 'temp', stroke: LINE2, width: 1, fill: 'rgba(255,255,255,.02)', points: { show: false }, spanGaps: false },
+      ],
+      hooks: {
+        // uPlot przelicza zaznaczenie po zmianie rozmiaru/skali w odroczonym kroku – ustawiamy je po nim
+        setSize: [() => syncOverview()],
+        setScale: [(u, key) => { if (key === 'x') syncOverview(); }],
+        setSelect: [u => {
+          if (u.select.width < 3) { syncOverview(); return; }   // zwykłe kliknięcie: przywróć okno
+          const min = u.posToVal(u.select.left, 'x');
+          const max = u.posToVal(u.select.left + u.select.width, 'x');
+          chart.setScale('x', { min, max });   // jak zmiana od użytkownika
+        }],
+      },
+    });
+    overview = new uPlot(opts, [xs, temps], ovEl);
+    syncOverview();
+  }
+
+  function syncOverview() {
+    if (!overview || !chart) return;
+    const { min, max } = chart.scales.x;
+    const l = overview.valToPos(min, 'x'), r = overview.valToPos(max, 'x');
+    const h = overview.over.clientHeight || overview.bbox.height / devicePixelRatio;
+    const w = Math.max(3, r - l);                        // wąski zakres (np. 24 h) też ma być widoczny
+    overview.setSelect({ left: Math.min(l, overview.over.clientWidth - w), width: w, top: 0, height: h }, false);
+  }
+
+  // wykresy są pozycjonowane absolutnie, więc obserwowanie kontenerów nie tworzy pętli
+  const ro = new ResizeObserver(() => {
+    if (chart) chart.setSize(size(chartEl));
+    if (overview) { overview.setSize(size(ovEl)); syncOverview(); }
+  });
+  ro.observe(chartEl);
+  ro.observe(ovEl);
+
+  // dotyk na pasku podglądu: przeciągnięcie palcem wybiera zakres
+  (function touchOverview() {
+    let x0 = null;
+    const pos = e => {
+      const r = overview.over.getBoundingClientRect();
+      return Math.min(r.width, Math.max(0, e.touches[0].clientX - r.left));
+    };
+    ovEl.addEventListener('touchstart', e => {
+      if (!overview) return;
+      x0 = pos(e);
+      e.preventDefault();
+    }, { passive: false });
+    ovEl.addEventListener('touchmove', e => {
+      if (x0 == null) return;
+      const x1 = pos(e);
+      overview.setSelect({ left: Math.min(x0, x1), width: Math.abs(x1 - x0), top: 0, height: overview.over.clientHeight }, false);
+      e.preventDefault();
+    }, { passive: false });
+    ovEl.addEventListener('touchend', () => {
+      if (x0 == null) return;
+      x0 = null;
+      const { left, width } = overview.select;
+      if (width < 6) { syncOverview(); return; }
+      chart.setScale('x', { min: overview.posToVal(left, 'x'), max: overview.posToVal(left + width, 'x') });
+    });
+  })();
+
   $('ranges').addEventListener('click', e => {
     const b = e.target.closest('button');
-    if (!b || !chartBuilt) return;
+    if (!b || !chart) return;
     const r = b.dataset.range;
     setRange(r === 'all' ? 'all' : Number(r));
   });
 
-  let statsTimer;
-  chart.on('datazoom', e => {
-    // przyciski wysyłają startValue; suwak, kółko i gesty wysyłają procenty
-    const p = e.batch ? e.batch[0] : e;
-    if (p.startValue == null) markActive(null);
-    clearTimeout(statsTimer);
-    statsTimer = setTimeout(renderStats, 80);
-  });
-
-  new ResizeObserver(() => chart.resize()).observe($('chart'));
-
   // ===== Odświeżanie =====
+  let refreshing = false;
   async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
     try {
-      const [start, end] = currentWindow();
-      const wasAtEnd = end >= times[times.length - 1] - 60000;
-      const span = end - start;
+      const oldMax = dataMax();
       if (!(await load())) return;          // plik się nie zmienił
-      chart.setOption({ series: [{ data: temps }, { data: hums }] });
-      if (activeRange != null) setRange(activeRange);
-      else if (wasAtEnd) {
-        const newEnd = times[times.length - 1];
-        chart.dispatchAction({ type: 'dataZoom', startValue: newEnd - span, endValue: newEnd });
-      }
+      // widok czytamy dopiero po pobraniu – użytkownik mógł w tym czasie przybliżyć
+      const { min, max } = chart.scales.x;
+      const wasAtEnd = max >= oldMax - 60;
+      const span = max - min;
+      const keep = activeRange;
+      expected = [min, max];
+      chart.setData([xs, temps, hums], false);
+      overview.setData([xs, temps], true);
+      if (keep != null) setRange(keep);
+      else if (wasAtEnd) setX(dataMax() - span, dataMax());
+      else setX(min, max);
+      markActive(keep);
       renderNow();
       renderStats();
     } catch (err) {
       console.warn('Odświeżanie nie powiodło się:', err);
+    } finally {
+      refreshing = false;
     }
   }
 
@@ -500,9 +647,13 @@
       await load();
       $('status')?.remove();
       buildChart();
+      buildOverview();
       renderNow();
       setRange(DEFAULT_RANGE_DAYS);
       renderStats();
+      requestAnimationFrame(syncOverview);   // po pierwszym ułożeniu strony
+      // czcionka Inter dochodzi po pierwszym rysowaniu – przelicz szerokości osi
+      document.fonts?.ready.then(() => { chart.redraw(false, true); overview.redraw(false, true); syncOverview(); });
       if (REFRESH_MS > 0) {
         let lastTry = Date.now();
         const tick = force => {
